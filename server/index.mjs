@@ -145,6 +145,8 @@ function makeAlert(msg, analysis, session) {
     level: analysis.level,
     score: analysis.score,
     tags: analysis.tags,
+    // 命中的知识库条目，卡片里会显示，方便判断这次降级/升级是不是知识库引起的
+    faq: Array.isArray(analysis.faq) ? analysis.faq.map((f) => ({ id: f.id, title: f.title, score: f.score })) : [],
     reason: analysis.reason,
     suggestion: analysis.suggestion,
     evidence: analysis.evidence,
@@ -216,6 +218,8 @@ async function processMessage(msg) {
       }
     }
   });
+  // 把命中的知识库挂到分析结果上，makeAlert 会带进告警
+  if (faqHits) analysis.faq = faqHits;
 
   // 自杀/自残等高危不按告警组过滤，安全优先
   const safety = analysis.level === 'high' || (analysis.tags || []).some((t) => /自杀|自残/.test(t));
