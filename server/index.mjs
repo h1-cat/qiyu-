@@ -20,7 +20,10 @@ const learner = createLearner({ file: path.join(config.dataDir, 'rule-learning.j
 
 // 知识库：233 条一线 FAQ。加载不到就是 0，判定会自动退回不比对的状态。
 const faqCount = loadFaq(path.join(config.dataDir, 'faq.json'));
-if (faqCount) console.log('[faq] 已加载', faqCount, '条；作用范围：', config.faqScope || '未设置（不启用）');
+if (faqCount) {
+  console.log('[faq] 已加载', faqCount, '条；作用范围：', config.faqScope || '未设置（不启用）');
+  if (config.faqScope) console.log('[faq] 组名包含「' + config.faqScope + '」的会话都会用这份知识库比对');
+}
 
 if (config.qiyuAccountName) {
   store.qiyuAccount = { name: config.qiyuAccountName, account: '', source: 'config', ts: Date.now() };
@@ -703,7 +706,7 @@ server.listen(config.port, config.host, () => {
   console.log(`[qiyu-risk-monitor] LLM：${llmDesc}`);
   const faqDesc = !faqCount ? '未加载（跳过比对）'
     : !config.faqScope ? `已加载 ${faqCount} 条，但没配 FAQ_SCOPE（不启用）`
-      : `已加载 ${faqCount} 条，只对「${config.faqScope}」组生效`;
+      : `已加载 ${faqCount} 条，对组名包含「${config.faqScope}」的会话生效`;
   console.log(`[qiyu-risk-monitor] 知识库：${faqDesc}`);
   console.log(`[qiyu-risk-monitor] 接口鉴权：${config.apiToken ? '已开启' : '未设置 API_TOKEN（任何人都能调接口）'}`);
 });
