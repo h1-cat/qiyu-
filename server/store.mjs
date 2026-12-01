@@ -1,5 +1,5 @@
 import { appendFile, mkdir } from 'node:fs/promises';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 
 const MAX_SEEN = 20000;
@@ -268,6 +268,44 @@ export class Store {
 
   recentAlerts(limit = 50) {
     return this.alerts.slice(0, Math.max(1, Math.min(200, limit)));
+  }
+
+  /**
+   * 删掉过期的按天数据文件。raw/debug 是抓包调试用的，一天几百 MB，
+   * 不清理迟早把磁盘写满；messages 留久一点；alerts 是业务数据，永远不删。
+   */
+  purgeOld({ rawDays = 2, dataDays = 30 } = {}) {
+    const now = Date.now();
+    const rules = [
+      { re: /^raw-(\d{4}-\d{2}-\d{2})\.jsonl$/, days: rawDays },
+      { re: /^debug-msg-(\d{4}-\d{2}-\d{2})\.jsonl$/, days: rawDays },
+      { re: /^messages-(\d{4}-\d{2}-\d{2})\.jsonl$/, days: dataDays }
+    ];
+    let removed = 0;
+    let freed = 0;
+    let names = [];
+    try {
+      names = readdirSync(this.dataDir);
+    } catch {
+      return { removed, freed };
+    }
+    for (const name of names) {
+      for (const rule of rules) {
+        const m = name.match(rule.re);
+        if (!m) continue;
+        const dayStart = Date.parse(m[1] + 'T00:00:00');
+        if (Number.isFinite(dayStart) && now - dayStart > rule.days * 86400000) {
+          const file = path.join(this.dataDir, name);
+          try {
+            freed += statSync(file).size;
+            unlinkSync(file);
+            removed++;
+          } catch {}
+        }
+        break;
+      }
+    }
+    return { removed, freed };
   }
 
   snapshot() {

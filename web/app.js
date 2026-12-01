@@ -1,4 +1,39 @@
 const $ = (sel) => document.querySelector(sel);
+
+// ---- 接口令牌 ----
+// 服务端配了 API_TOKEN 时所有 /api/ 都要带令牌。
+// 页面地址后加一次 ?token=xxx，存到本地，以后不用再输。
+const TOKEN = (() => {
+  try {
+    const fromUrl = new URLSearchParams(location.search).get('token');
+    if (fromUrl) {
+      localStorage.setItem('qrm_token', fromUrl);
+      return fromUrl;
+    }
+    return localStorage.getItem('qrm_token') || '';
+  } catch {
+    return '';
+  }
+})();
+
+function showAuthHint() {
+  if (document.getElementById('authHint')) return;
+  const bar = document.createElement('div');
+  bar.id = 'authHint';
+  bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;padding:10px 16px;background:#7a2020;color:#fff;font:13px system-ui,"Microsoft YaHei",sans-serif;text-align:center';
+  bar.textContent = '接口返回 401：需要访问令牌。在地址后加上 ?token=你的令牌 再打开一次。';
+  document.body.appendChild(bar);
+}
+
+const _nativeFetch = window.fetch.bind(window);
+window.fetch = async (input, init = {}) => {
+  if (!TOKEN) return _nativeFetch(input, init);
+  const headers = new Headers(init.headers || {});
+  headers.set('x-api-token', TOKEN);
+  const res = await _nativeFetch(input, { ...init, headers });
+  if (res.status === 401) showAuthHint();
+  return res;
+};
 const state = { paused: false, filter: 'all', groups: [], monitorGroups: [], groupList: [], alerts: [], online: false, stats: null, qiyuWorkspaceUrl: '' };
 
 const LEVEL_LABEL = { high: '高危', medium: '中危', low: '低危' };
@@ -203,7 +238,7 @@ async function loadRecentAlerts() {
 }
 
 function connectSSE() {
-  const es = new EventSource('/api/events');
+  const es = new EventSource('/api/events' + (TOKEN ? '?token=' + encodeURIComponent(TOKEN) : ''));
   es.onopen = () => setStatus('online', '服务已连接');
   es.onerror = () => setStatus('offline', '服务断开，重连中…');
   es.addEventListener('hello', (ev) => {

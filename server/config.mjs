@@ -64,6 +64,14 @@ export function loadConfig(env = process.env) {
     llmApiKey: get('LLM_API_KEY', ''),
     llmModel: get('LLM_MODEL', ''),
     llmMode: (get('LLM_MODE', 'hybrid') || 'hybrid').toLowerCase(),
+    // 知识库只对指定客服组生效，空表示整个服务都不启用知识库比对
+    faqScope: get('FAQ_SCOPE', ''),
+    faqMinScore: Math.min(0.95, Math.max(0.3, num('FAQ_MIN_SCORE', 0.65))),
+    // 写接口鉴权。留空 = 不鉴权（保持现在的行为），填了就要求带 token
+    apiToken: get('API_TOKEN', ''),
+    // 数据保留：raw/debug 是调试用的，留几天就够；messages 留久一点
+    rawKeepDays: num('RAW_KEEP_DAYS', 2),
+    dataKeepDays: num('DATA_KEEP_DAYS', 30),
     dataDir
   };
 }

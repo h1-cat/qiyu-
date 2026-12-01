@@ -17,7 +17,7 @@ function extractJson(text) {
   }
 }
 
-async function callLLM({ config, message, sessionMessages, base }) {
+async function callLLM({ config, message, sessionMessages, base, faqHits = null }) {
   const history = sessionMessages
     .filter((m) => m.direction !== 'system')
     .slice(-21);
@@ -29,7 +29,8 @@ async function callLLM({ config, message, sessionMessages, base }) {
   const system = [
     '你是客服会话风险分析器。根据给出的会话上下文，判断最后一条消息的风险等级。',
     '只输出一个 JSON 对象，不要输出其他文字，格式：',
-    '{"level":"low|medium|high","tags":["标签"],"reason":"判断理由","suggestion":"处置建议"}',
+    '{"level":"low|medium|high","risky":true,"tags":["标签"],"reason":"判断理由","suggestion":"处置建议"}',
+    'risky 是一条独立判断：这条消息本身是否真的需要人工去看。正常业务咨询、正常流程解释、正常引导、客服按标准口径处理，risky 一律填 false，level 同时给 low。',
     '重要：必须区分访客和客服。',
     '- 必须结合上下文判断最后一条消息的真实意图，不要只看关键词。',
     '- 如果前文能解释这句话（开玩笑、求助、替客服打抱不平、转述别人的话），应降低风险等级。',
@@ -46,6 +47,11 @@ async function callLLM({ config, message, sessionMessages, base }) {
     '- 只有访客明确投诉/举报平台、客服、产品或要求赔偿时，才算中风险。',
     '- 访客让官方/客服报警、求助报警（例如“官方，你快报警吧”），属于求助或紧急情况，不算监管投诉威胁；只有访客以报警威胁平台/客服时才计风险。',
     '- 游戏术语/正常咨询（滚服、白嫖皮肤、垃圾装备、打死某个怪、跳楼机）不算风险。',
+    '- 这里说的"砍死你""弄死你""打死你""杀了你"绝大多数是游戏内动作描述或情绪发泄，不是现实人身威胁。看到这类词先看语境：',
+    '  · 属于游戏内表达（对局、Boss、外挂、技能、抽卡、保底、皮肤、战绩、匹配、队友）——按 low 处理。',
+    '  · 属于抱怨、撒娇、威胁退款之类的情绪化表达（"再不出货我就砍死你""保底了就打死你"）——按 low 处理。',
+    '  · 只有明确指向现实人身安全时才按高风险：约架、上门、知道你的地址/单位、线下堵人、威胁到真人。',
+    '  · 实在看不出语境时给 medium，不要直接给 high。',
     '- 只有明确指向平台、客服或访客本人安全的表达才算风险。',
     '- 拿不准时给 medium，不要轻易给 high。',
     '高风险：人身威胁、监管/媒体曝光、诈骗退款勒索、索要验证码/身份证/银行卡、违法色情、客服辱骂或私自承诺赔偿。',
@@ -53,9 +59,20 @@ async function callLLM({ config, message, sessionMessages, base }) {
     '低风险：普通咨询、正常售后、一般抱怨、客服正常解释。'
   ].join('\n');
 
+  // 知识库命中时才拼这段；没有命中，prompt 与原来逐字一致
+  const faqBlock = Array.isArray(faqHits) && faqHits.length
+    ? [
+        '【业务知识（公司一线客服标准口径，供你理解访客在说什么，不是判断依据）】',
+        ...faqHits.map((h, i) => `${i + 1}. ${h.title}\n标准答案：${String(h.answer || '').replace(/\s+/g, ' ').slice(0, 200)}`),
+        '如果访客问的正是上面这些业务，客服在按标准流程说明或处理，这属于正常业务咨询，应判为 low；',
+        '如果访客另有情绪失控、威胁、自伤等与业务无关的表现，仍然按实际情况判定，不要因为是常见业务就放低。'
+      ].join('\n')
+    : '';
+
   const user = [
     `访客：${message.visitorName || '未知'}；客服：${message.agentName || '未分配'}`,
     `规则引擎初判：${base.level}，命中：${base.tags.join('、') || '无'}`,
+    faqBlock,
     '【最近对话（按时间顺序）】',
     context || '（无）',
     '',
@@ -102,7 +119,7 @@ function missKey(message, base) {
   return `${message.sessionId}:${ids || base.level}`;
 }
 
-export async function analyzeMessage({ message, sessionMessages = [], negativeCount = 0, config, priority = false, logger = console, learned = null, onRuleMiss = null }) {
+export async function analyzeMessage({ message, sessionMessages = [], negativeCount = 0, config, priority = false, logger = console, learned = null, onRuleMiss = null, faqHits = null }) {
   const base = analyzeWithRules({ message, sessionMessages, negativeCount, learned });
 
   if (config.llmMode === 'rules') return base;
@@ -125,11 +142,13 @@ export async function analyzeMessage({ message, sessionMessages = [], negativeCo
   if (missCache.size > 500) missCache.clear();
 
   try {
-    const llm = await callLLM({ config, message, sessionMessages, base });
+    const llm = await callLLM({ config, message, sessionMessages, base, faqHits });
     if (!llm || !LEVELS.has(llm.level)) return base;
 
     let level = llm.level;
     let benign = false;
+    // 模型显式给出的"要不要人管"，比猜它的措辞可靠
+    const llmRisky = typeof llm.risky === 'boolean' ? llm.risky : null;
     // 规则高危但模型认为低危：有明确良性语境解释时采纳 low，否则保守降到中危
     if (base.level === 'high' && llm.level === 'low') {
       const why = String(llm.reason || '');
@@ -137,15 +156,20 @@ export async function analyzeMessage({ message, sessionMessages = [], negativeCo
       if (selfHarm) {
         // 自杀/自残类规则命中后，不允许模型降为低危
         level = 'high';
+      } else if (llmRisky === false) {
+        // 模型明确说这条不需要人管，就采纳，不再猜措辞
+        benign = true;
+        level = 'low';
       } else {
-        benign = /(游戏|玩笑|调侃|转述|求助|打抱不平|不是风险|并非|语境|术语|正常咨询|规则引擎|初判有误|误判|防诈骗|规则说明|正常解释)/.test(why);
+        benign = /(游戏|玩笑|调侃|转述|求助|打抱不平|不是风险|并非|语境|术语|正常咨询|规则引擎|初判有误|误判|防诈骗|规则说明|正常解释|不构成风险|正常业务|正常引导|标准流程|标准口径|无需处置)/.test(why);
         level = benign ? 'low' : 'medium';
       }
     } else if (base.level === 'medium' && llm.level === 'low' &&
                (base.hits || []).some((h) => h.id === 'escalation')) {
       // 规则命中投诉升级，但模型明确判断没有投诉意愿/风险较低时，允许降为低危
       const why = String(llm.reason || '');
-      benign = /(风险较低|风险低|没有明确投诉|未出现投诉|没有强烈不满|无升级|只是确认|仅确认|没有投诉意愿|无投诉意愿|情绪平稳)/.test(why);
+      benign = llmRisky === false
+        || /(风险较低|风险低|没有明确投诉|未出现投诉|没有强烈不满|无升级|只是确认|仅确认|没有投诉意愿|无投诉意愿|情绪平稳)/.test(why);
       level = benign ? 'low' : 'medium';
     }
     if (benign) {

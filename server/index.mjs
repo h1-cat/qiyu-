@@ -10,12 +10,17 @@ import { analyzeMessage } from './analyzer.mjs';
 import { sendFeishu, sendFeishuText, sendFeishuDaily } from './notify/feishu.mjs';
 import { sentimentOf } from './rules.mjs';
 import { createLearner } from './learning.mjs';
+import { loadFaq, matchFaq } from './faq.mjs';
 
 const config = loadConfig();
 const store = new Store({ dataDir: config.dataDir });
 await store.init();
 
 const learner = createLearner({ file: path.join(config.dataDir, 'rule-learning.json') });
+
+// 知识库：233 条一线 FAQ。加载不到就是 0，判定会自动退回不比对的状态。
+const faqCount = loadFaq(path.join(config.dataDir, 'faq.json'));
+if (faqCount) console.log('[faq] 已加载', faqCount, '条；作用范围：', config.faqScope || '未设置（不启用）');
 
 if (config.qiyuAccountName) {
   store.qiyuAccount = { name: config.qiyuAccountName, account: '', source: 'config', ts: Date.now() };
@@ -155,6 +160,24 @@ function makeAlert(msg, analysis, session) {
   };
 }
 
+/**
+ * 知识库只对 FAQ_SCOPE 指定的客服组生效。
+ * 不同游戏的 FAQ 字面能对上，业务规则完全不同，跨组匹配会造出假命中，
+ * 所以这里先卡组名，对不上就整段不参与判断。
+ */
+function faqHitsFor(group, messages) {
+  if (!faqCount || !config.faqScope) return null;
+  if (!String(group || '').includes(config.faqScope)) return null;
+  const text = (messages || [])
+    .filter((m) => m && m.direction === 'visitor' && m.text)
+    .slice(-12)
+    .map((m) => String(m.text))
+    .join(' ');
+  if (!text) return null;
+  const hits = matchFaq(text, { limit: 3, minScore: config.faqMinScore });
+  return hits.length ? hits : null;
+}
+
 async function processMessage(msg) {
   if (!msg || !msg.text || !msg.sessionId) return null;
   if (config.ignoreAgents.includes(String(msg.agentName || ''))) return null;
@@ -174,6 +197,7 @@ async function processMessage(msg) {
     (meta.staffSensitiveWords && meta.staffSensitiveWords.length)
   ));
   const negativeCount = store.countNegative(msg.sessionId, 10);
+  const faqHits = faqHitsFor(group, session?.messages || []);
   const analysis = await analyzeMessage({
     message: msg,
     sessionMessages: session?.messages || [],
@@ -181,6 +205,7 @@ async function processMessage(msg) {
     priority,
     config,
     learned: learner,
+    faqHits,
     onRuleMiss: ({ base }) => {
       for (const hit of base.hits || []) {
         if (!hit.m || hit.id === 'self-harm') continue;
@@ -352,6 +377,21 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    // 配了 API_TOKEN 才校验；留空时行为跟以前完全一样，本地内网不受影响。
+    // 页面本身不挡，只挡 /api/，否则监控台打不开没法输入令牌。
+    if (config.apiToken && pathname.startsWith('/api/')) {
+      const token = String(
+        req.headers['x-api-token']
+        || String(req.headers.authorization || '').replace(/^Bearer\s+/i, '')
+        || url.searchParams.get('token')
+        || ''
+      );
+      if (token !== config.apiToken) {
+        json(res, 401, { ok: false, error: 'unauthorized', hint: '在请求头加 x-api-token，或在地址后加 ?token=...' });
+        return;
+      }
+    }
+
     if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html' || pathname === '/app.js' || pathname === '/style.css')) {
       if (await serveStatic(req, res, pathname)) return;
     }
@@ -639,6 +679,18 @@ const pingTimer = setInterval(() => {
   }
 }, 15000);
 
+// 过期数据清理：raw/debug 抓包文件一天几百 MB，不清会写满磁盘
+function purgeOldFiles(label) {
+  const result = store.purgeOld({ rawDays: config.rawKeepDays, dataDays: config.dataKeepDays });
+  if (result.removed) {
+    console.log(`[purge] ${label}：删除 ${result.removed} 个过期文件，释放 ${Math.round(result.freed / 1048576)} MB`);
+  }
+  return result;
+}
+purgeOldFiles('启动');
+const purgeTimer = setInterval(() => purgeOldFiles('定时'), 6 * 60 * 60 * 1000);
+if (purgeTimer.unref) purgeTimer.unref();
+
 server.listen(config.port, config.host, () => {
   const url = `http://${config.host === '0.0.0.0' ? '127.0.0.1' : config.host}:${config.port}`;
   console.log(`[qiyu-risk-monitor] 监控台已启动：${url}`);
@@ -649,6 +701,11 @@ server.listen(config.port, config.host, () => {
       : !config.llmBaseUrl ? '已开启但缺接口地址（退回规则引擎）'
         : (config.llmModel || '已开启（模型名未填）');
   console.log(`[qiyu-risk-monitor] LLM：${llmDesc}`);
+  const faqDesc = !faqCount ? '未加载（跳过比对）'
+    : !config.faqScope ? `已加载 ${faqCount} 条，但没配 FAQ_SCOPE（不启用）`
+      : `已加载 ${faqCount} 条，只对「${config.faqScope}」组生效`;
+  console.log(`[qiyu-risk-monitor] 知识库：${faqDesc}`);
+  console.log(`[qiyu-risk-monitor] 接口鉴权：${config.apiToken ? '已开启' : '未设置 API_TOKEN（任何人都能调接口）'}`);
 });
 
 // 采集离线提醒：离线满 30 分钟推一次飞书；一直没恢复就每 2 小时再推一次；恢复在线后重新计时
@@ -763,6 +820,7 @@ setInterval(async () => {
 
 function shutdown() {
   clearInterval(pingTimer);
+  clearInterval(purgeTimer);
   for (const res of sseClients) {
     try { res.end(); } catch {}
   }

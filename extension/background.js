@@ -1,9 +1,11 @@
 // 后台：只做只读采集，把七鱼会话帧上报到监控服务。
 // 分析、LLM 复核、飞书推送全在服务端；扩展只按本机勾选的客服组决定采集哪些会话。
-import { SERVER_BASE } from './env.js';
+import { SERVER_BASE, API_TOKEN } from './env.js';
 const MAX_QUEUE = 500;
 let queue = [];
 const endpoint = SERVER_BASE;
+// 服务端配了 API_TOKEN 时上报要带令牌；没配就是空串，不发这个头
+const authHeaders = API_TOKEN ? { 'x-api-token': API_TOKEN } : {};
 let flushing = false;
 let flushTimer = null;
 let qiyuToken = '';
@@ -62,7 +64,7 @@ async function flush() {
   try {
     const res = await fetch(endpoint + '/api/ingest', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...authHeaders },
       body: JSON.stringify({
         source: 'extension',
         collector: accountName || '',
@@ -85,7 +87,7 @@ async function heartbeat(account) {
   try {
     const res = await fetch(endpoint + '/api/heartbeat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...authHeaders },
       body: JSON.stringify({ account: account || null })
     });
     return res.ok;
@@ -145,7 +147,7 @@ function handleFrame(frame) {
       debugSent.add(sid);
       fetch(endpoint + '/api/debug-msg', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...authHeaders },
         body: JSON.stringify({ sessionId: sid, frameUrl: frame.url || '', msg: m })
       }).catch(() => {});
     }
@@ -367,7 +369,7 @@ async function pollQiyu() {
   try {
     await fetch(endpoint + '/api/heartbeat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...authHeaders },
       body: JSON.stringify({ source: 'background', account: accountName ? { name: accountName } : null })
     });
   } catch {}
