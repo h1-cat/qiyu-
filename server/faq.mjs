@@ -69,16 +69,3 @@ export function matchFaq(text, { limit = 3, minScore = 0.5 } = {}) {
 export function faqReady() {
   return loaded;
 }
-
-// 把全部标准问法给模型看，让它自己判断这段对话属于哪项业务。
-// 只给标题不给答案，答案是几百字的长文，塞进每次判定会撑爆上下文。
-export function faqTitleList() {
-  return items.map((it) => it.title);
-}
-
-// 模型返回业务名后，按名字反查条目
-export function faqByTitle(title) {
-  const t = String(title || '').trim();
-  if (!t) return null;
-  return items.find((it) => it.title === t) || null;
-}
