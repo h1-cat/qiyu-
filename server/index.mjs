@@ -10,7 +10,7 @@ import { analyzeMessage } from './analyzer.mjs';
 import { sendFeishu, sendFeishuText, sendFeishuDaily } from './notify/feishu.mjs';
 import { sentimentOf } from './rules.mjs';
 import { createLearner } from './learning.mjs';
-import { loadFaq, matchFaq } from './faq.mjs';
+import { loadFaq, faqTitleList, faqByTitle } from './faq.mjs';
 
 const config = loadConfig();
 const store = new Store({ dataDir: config.dataDir });
@@ -147,9 +147,10 @@ function makeAlert(msg, analysis, session) {
     tags: analysis.tags,
     // 命中的知识库条目，卡片里会显示，方便判断这次降级是不是知识库引起的。
     // 判成 high 说明知识库没起作用（它只会让判断变轻），带上只会误导，所以不显示。
+    // 判成 high 说明知识库没起作用（它只会让判断变轻），带上只会误导，所以不显示。
     faq: analysis.level === 'high' || !Array.isArray(analysis.faq)
       ? []
-      : analysis.faq.map((f) => ({ id: f.id, title: f.title, score: f.score, matched: String(f.matched || '').slice(0, 24) })),
+      : analysis.faq.map((f) => ({ id: f.id, title: f.title })),
     reason: analysis.reason,
     suggestion: analysis.suggestion,
     evidence: analysis.evidence,
@@ -173,19 +174,11 @@ function makeAlert(msg, analysis, session) {
  * 不同游戏的 FAQ 字面能对上，业务规则完全不同，跨组匹配会造出假命中，
  * 所以这里先卡组名，对不上就整段不参与判断。
  */
-function faqHitsFor(group, messages) {
+function faqTitlesFor(group) {
   if (!faqCount || !config.faqScope) return null;
   if (!String(group || '').includes(config.faqScope)) return null;
-  // 访客和客服的话都要看：访客在骂人的时候往往一个业务词都不提，
-  // 真正的话题线索常常在客服的指引里（例如「请点进【违规举报】提交」）。
-  const text = (messages || [])
-    .filter((m) => m && m.text && (m.direction === 'visitor' || m.direction === 'agent'))
-    .slice(-12)
-    .map((m) => String(m.text))
-    .join(' ');
-  if (!text) return null;
-  const hits = matchFaq(text, { limit: 3, minScore: config.faqMinScore });
-  return hits.length ? hits : null;
+  const titles = faqTitleList();
+  return titles.length ? titles : null;
 }
 
 async function processMessage(msg) {
@@ -207,7 +200,7 @@ async function processMessage(msg) {
     (meta.staffSensitiveWords && meta.staffSensitiveWords.length)
   ));
   const negativeCount = store.countNegative(msg.sessionId, 10);
-  const faqHits = faqHitsFor(group, session?.messages || []);
+  const faqTitles = faqTitlesFor(group);
   const analysis = await analyzeMessage({
     message: msg,
     sessionMessages: session?.messages || [],
@@ -215,7 +208,7 @@ async function processMessage(msg) {
     priority,
     config,
     learned: learner,
-    faqHits,
+    faqTitles,
     onRuleMiss: ({ base }) => {
       for (const hit of base.hits || []) {
         if (!hit.m || hit.id === 'self-harm') continue;
@@ -223,8 +216,10 @@ async function processMessage(msg) {
       }
     }
   });
-  // 把命中的知识库挂到分析结果上，makeAlert 会带进告警
-  if (faqHits) analysis.faq = faqHits;
+  // 按模型选出来的业务名反查条目，挂到分析结果上，makeAlert 会带进告警
+  if (Array.isArray(analysis.faqTitles) && analysis.faqTitles.length) {
+    analysis.faq = analysis.faqTitles.map((t) => faqByTitle(t)).filter(Boolean);
+  }
 
   // 自杀/自残等高危不按告警组过滤，安全优先
   const safety = analysis.level === 'high' || (analysis.tags || []).some((t) => /自杀|自残/.test(t));

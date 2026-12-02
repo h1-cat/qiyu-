@@ -17,7 +17,7 @@ function extractJson(text) {
   }
 }
 
-async function callLLM({ config, message, sessionMessages, base, faqHits = null }) {
+async function callLLM({ config, message, sessionMessages, base, faqTitles = null }) {
   const history = sessionMessages
     .filter((m) => m.direction !== 'system')
     .slice(-21);
@@ -29,7 +29,8 @@ async function callLLM({ config, message, sessionMessages, base, faqHits = null 
   const system = [
     '你是客服会话风险分析器。根据给出的会话上下文，判断最后一条消息的风险等级。',
     '只输出一个 JSON 对象，不要输出其他文字，格式：',
-    '{"level":"low|medium|high","risky":true,"tags":["标签"],"reason":"判断理由","suggestion":"处置建议"}',
+    '{"level":"low|medium|high","risky":true,"faq":[],"tags":["标签"],"reason":"判断理由","suggestion":"处置建议"}',
+    'faq 字段填这段对话对应的业务名（从下面给的范围里选，最多 2 个），不属于任何一项就填空数组。',
     'risky 是一条独立判断：这条消息本身是否真的需要人工去看。正常业务咨询、正常流程解释、正常引导、客服按标准口径处理，risky 一律填 false，level 同时给 low。',
     '重要：必须区分访客和客服。',
     '- 必须结合上下文判断最后一条消息的真实意图，不要只看关键词。',
@@ -62,14 +63,18 @@ async function callLLM({ config, message, sessionMessages, base, faqHits = null 
     '低风险：普通咨询、正常售后、一般抱怨、客服正常解释。'
   ].join('\n');
 
-  // 知识库命中时才拼这段；没有命中，prompt 与原来逐字一致
-  const faqBlock = Array.isArray(faqHits) && faqHits.length
+  // 业务清单：把公司实际在办的全部业务名给模型，让它按意思判断属于哪项。
+  // 不用字面匹配，是因为「头像也不管」「审核员眼睛被挖了」这种话，
+  // 人一看就知道在说违规举报，但里面一个业务名词都没有。
+  const faqBlock = Array.isArray(faqTitles) && faqTitles.length
     ? [
-        '【业务知识（公司一线客服标准口径，供你理解访客在说什么，不是判断依据）】',
-        ...faqHits.map((h, i) => `${i + 1}. ${h.title}\n标准答案：${String(h.answer || '').replace(/\s+/g, ' ').slice(0, 200)}`),
-        '如果访客问的正是上面这些业务，客服在按标准流程说明或处理，这属于正常业务咨询，应判为 low；',
-        '但要注意区分：只有访客真的在咨询这项业务时，上面的标准答案才算参考。如果访客是在抱怨你们已经按这项业务处理了他的问题（例如“老子找回的第一时间，给未成年退款”意思是你们擅自按未成年退款处理了），或者话里只是碰巧带了业务名称，那不是咨询，不要把标准答案当成背景，按他真实的情绪和意图判。',
-        '如果访客另有情绪失控、威胁、自伤等与业务无关的表现，仍然按实际情况判定，不要因为是常见业务就放低。'
+        '【本公司一线业务范围（供你判断这段对话属于哪项业务）】',
+        faqTitles.join('、'),
+        '',
+        '如果对话确实属于上面某一项业务，就在返回 JSON 的 faq 字段里写出它的名字（用清单里的原词，最多 2 个）。',
+        '判断依据是意思不是字面：访客骂「头像也不管」「审核员眼睛被挖了」，实际是在说违规举报没人处理，就该选「违规举报」，而不是因为他提到了头像和审核就选「头像审核」。',
+        '如果访客是在抱怨你们按某项业务处理了他的问题（例如“老子找回的第一时间，给未成年退款”），或者话里只是碰巧带了业务名词，faq 给空数组。',
+        '业务清单只帮你理解背景：不能因为“这是常见业务”就放低风险判断，也不能因为 faq 选不出来就改变风险等级。'
       ].join('\n')
     : '';
 
@@ -123,7 +128,7 @@ function missKey(message, base) {
   return `${message.sessionId}:${ids || base.level}`;
 }
 
-export async function analyzeMessage({ message, sessionMessages = [], negativeCount = 0, config, priority = false, logger = console, learned = null, onRuleMiss = null, faqHits = null }) {
+export async function analyzeMessage({ message, sessionMessages = [], negativeCount = 0, config, priority = false, logger = console, learned = null, onRuleMiss = null, faqTitles = null }) {
   const base = analyzeWithRules({ message, sessionMessages, negativeCount, learned });
 
   if (config.llmMode === 'rules') return base;
@@ -146,7 +151,7 @@ export async function analyzeMessage({ message, sessionMessages = [], negativeCo
   if (missCache.size > 500) missCache.clear();
 
   try {
-    const llm = await callLLM({ config, message, sessionMessages, base, faqHits });
+    const llm = await callLLM({ config, message, sessionMessages, base, faqTitles });
     if (!llm || !LEVELS.has(llm.level)) return base;
 
     let level = llm.level;
@@ -184,10 +189,15 @@ export async function analyzeMessage({ message, sessionMessages = [], negativeCo
     const tags = benign
       ? (Array.isArray(llm.tags) ? llm.tags.map(String).slice(0, 8) : [])
       : merged;
+    // 模型自己选出来的业务名，后面按名字反查条目挂到告警上
+    const pickedFaq = Array.isArray(llm.faq)
+      ? [...new Set(llm.faq.map(String).map((s) => s.trim()).filter(Boolean))].slice(0, 2)
+      : [];
     return {
       ...base,
       level,
       tags,
+      faqTitles: pickedFaq,
       reason: llm.reason ? String(llm.reason).slice(0, 300) : base.reason,
       suggestion: llm.suggestion ? String(llm.suggestion).slice(0, 300) : base.suggestion,
       source: 'rules+llm'
