@@ -176,8 +176,10 @@ function makeAlert(msg, analysis, session) {
 function faqHitsFor(group, messages) {
   if (!faqCount || !config.faqScope) return null;
   if (!String(group || '').includes(config.faqScope)) return null;
+  // 访客和客服的话都要看：访客在骂人的时候往往一个业务词都不提，
+  // 真正的话题线索常常在客服的指引里（例如「请点进【违规举报】提交」）。
   const text = (messages || [])
-    .filter((m) => m && m.direction === 'visitor' && m.text)
+    .filter((m) => m && m.text && (m.direction === 'visitor' || m.direction === 'agent'))
     .slice(-12)
     .map((m) => String(m.text))
     .join(' ');
