@@ -197,3 +197,71 @@ export async function analyzeMessage({ message, sessionMessages = [], negativeCo
     return base;
   }
 }
+
+/**
+ * 单独一次调用：只判断这段会话属于哪项业务，不参与风险等级。
+ * 和判风险那次彻底分开，是因为把 200 多条业务名塞进判定提示词，
+ * 会把模型的注意力从「这话危不危险」拉到「这属于哪项业务」，
+ * 实测会让人身威胁被解释成业务申诉的一部分，等级被压下去。
+ */
+export async function pickFaqTitles({ config, message, sessionMessages = [], titles = [], logger = console }) {
+  if (!config.llmEnabled || !config.llmApiKey || !config.llmBaseUrl) return [];
+  if (!Array.isArray(titles) || !titles.length || !message || !message.text) return [];
+
+  const history = sessionMessages
+    .filter((m) => m && m.direction !== 'system' && m.text)
+    .slice(-8)
+    .map((m) => `${m.direction === 'agent' ? '客服' : '访客'}：${String(m.text).slice(0, 150)}`)
+    .join('\n');
+
+  const system = [
+    '你是业务分类器，只做归类，不判断风险。',
+    '只输出一个 JSON 对象：{"faq":["业务名"]}',
+    '规则：',
+    '- 只能从给定的业务名里原样选，最多 2 个；选不出来就返回空数组。',
+    '- 按意思选，不按字面。访客骂「头像也不管」「审核员眼睛被挖了」，实际是在说违规举报没人处理，应该选「违规举报」，而不是因为他提到头像和审核就选「头像审核」。',
+    '- 如果访客是在抱怨你们按某项业务处理了他的问题（例如“老子找回的第一时间，给未成年退款”），或者话里只是碰巧带了业务名词，返回空数组。'
+  ].join('\n');
+
+  const user = [
+    '【业务清单】',
+    titles.join('、'),
+    '',
+    '【最近对话】',
+    history || '（无）',
+    '',
+    '【最后一条】',
+    `${message.direction === 'agent' ? '客服' : '访客'}：${message.text}`,
+    '',
+    '这段会话属于哪项业务？只输出 JSON。'
+  ].join('\n');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(`${config.llmBaseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${config.llmApiKey}` },
+      body: JSON.stringify({
+        model: config.llmModel,
+        temperature: 0,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user }
+        ]
+      }),
+      signal: controller.signal
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const parsed = extractJson(data?.choices?.[0]?.message?.content || '');
+    const names = Array.isArray(parsed?.faq) ? parsed.faq.map(String).map((s) => s.trim()).filter(Boolean) : [];
+    const allowed = new Set(titles);
+    return [...new Set(names.filter((n) => allowed.has(n)))].slice(0, 2);
+  } catch (err) {
+    logger.warn?.(`[analyzer] 业务归类失败，本次不显示知识库：${err?.message || err}`);
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}

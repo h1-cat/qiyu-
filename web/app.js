@@ -170,7 +170,7 @@ function renderAlert(alert) {
     .map((e) => `<div class="alert-quote"><span class="who">${e.direction === 'agent' ? '客服' : '访客'}：</span>${escapeHtml(e.text)}</div>`)
     .join('');
   const faqLine = Array.isArray(alert.faq) && alert.faq.length
-    ? `<div class="alert-reason"><strong>参考知识库：</strong>${alert.faq.map((f) => f.matched ? `${escapeHtml(f.title)}（${f.score}，命中问法：${escapeHtml(f.matched)}）` : `${escapeHtml(f.title)}（${f.score}）`).join('　·　')}</div>`
+    ? `<div class="alert-reason"><strong>参考知识库：</strong>${alert.faq.map((f) => escapeHtml(f.title)).join('　·　')}</div>`
     : '';
   const notify = alert.notify || '';
   const notifyText = NOTIFY_LABEL[notify] || notify;
