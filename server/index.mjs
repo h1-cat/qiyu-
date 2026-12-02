@@ -145,8 +145,11 @@ function makeAlert(msg, analysis, session) {
     level: analysis.level,
     score: analysis.score,
     tags: analysis.tags,
-    // 命中的知识库条目，卡片里会显示，方便判断这次降级/升级是不是知识库引起的
-    faq: Array.isArray(analysis.faq) ? analysis.faq.map((f) => ({ id: f.id, title: f.title, score: f.score })) : [],
+    // 命中的知识库条目，卡片里会显示，方便判断这次降级是不是知识库引起的。
+    // 判成 high 说明知识库没起作用（它只会让判断变轻），带上只会误导，所以不显示。
+    faq: analysis.level === 'high' || !Array.isArray(analysis.faq)
+      ? []
+      : analysis.faq.map((f) => ({ id: f.id, title: f.title, score: f.score, matched: String(f.matched || '').slice(0, 24) })),
     reason: analysis.reason,
     suggestion: analysis.suggestion,
     evidence: analysis.evidence,

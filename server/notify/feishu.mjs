@@ -77,7 +77,7 @@ export function buildCard(alert, config) {
     { tag: 'markdown', content: summary },
     { tag: 'markdown', content: `**命中规则**\n${(alert.tags || []).join('、') || '无'}` },
     Array.isArray(alert.faq) && alert.faq.length
-      ? { tag: 'markdown', content: `**参考知识库**\n${alert.faq.map((f) => `${f.title}（匹配 ${f.score}）`).join('　·　')}` }
+      ? { tag: 'markdown', content: `**参考知识库**\n${alert.faq.map((f) => f.matched ? `${f.title}（匹配 ${f.score}，命中问法：${f.matched}）` : `${f.title}（匹配 ${f.score}）`).join('　·　')}` }
       : null,
     quote ? { tag: 'markdown', content: `**原文摘录**\n${quote}` } : null,
     { tag: 'markdown', content: `**判断理由**\n${truncate(alert.reason, 200)}` },
